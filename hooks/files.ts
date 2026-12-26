@@ -18,9 +18,17 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'bas
 
 export const join = (dir: string, name: string) => (dir.endsWith('/') ? dir + name : `${dir}/${name}`)
 export const inside = (root: string, path: string) => path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`)
+const isWindows = (path: string) => /^(?:[A-Za-z]:[\\/]|\\\\|\/\/)/.test(path)
+// A path as the card keeps it, with `/` on every system. Only a Windows path changes: on the
+// others a name may hold `\`. git and the tools may differ in the case of the drive.
+export const slashed = (path: string) => (isWindows(path) ? path.replace(/\\/g, '/').replace(/^[a-z](?=:)/, c => c.toUpperCase()) : path)
+// The same path as Windows writes it; null for one of another system.
+export const windowsPath = (path: string) => (isWindows(path) ? path.replace(/\//g, '\\') : null)
+// The top of a path is its own parent: `/`, `D:/` or `//server/share`.
 export function dirname(path: string): string {
-  const i = path.lastIndexOf('/')
-  return i <= 0 ? '/' : path.slice(0, i)
+  const top = /^(?:[A-Za-z]:\/|\/\/[^/]+\/[^/]+)/.exec(path)?.[0] ?? '/'
+  const up = path.slice(0, Math.max(0, path.lastIndexOf('/')))
+  return up.length < top.length ? top : up
 }
 export const basename = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path
 

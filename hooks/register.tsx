@@ -9,8 +9,8 @@ import { COLORS, pickName } from './agents'
 import { demoView, DEMO_MS } from './demo'
 import { band, draw } from './draw'
 import type { View } from './draw'
-import { claim, dirname, FIRST_VIEW, HEAT_MS, inside, isCommit, reveal, ROWS, ROWS_MAX, settle } from './files'
-import { committedSince, measureDirs, openFile, readFiles, repoOf, writtenSince } from './files-io'
+import { claim, dirname, FIRST_VIEW, HEAT_MS, inside, isCommit, reveal, ROWS, ROWS_MAX, settle, slashed } from './files'
+import { committedSince, homeOf, measureDirs, openFile, readFiles, repoOf, writtenSince } from './files-io'
 import type { FilesAct } from './files-view'
 import { OUTPUT_MAX, parseTests, testCommand } from './test-results'
 
@@ -256,7 +256,7 @@ async function settleFiles($: EngineInterface): Promise<void> {
 }
 
 async function rootOf($: EngineInterface): Promise<string> {
-  return (await read($, filesView)).root ?? (await $.session.root())
+  return (await read($, filesView)).root ?? (await homeOf($))
 }
 
 // Claude's second write in a row in another repository takes the tree there, and the same
@@ -266,13 +266,13 @@ let heldUntil = 0
 
 async function followRepo($: EngineInterface, path: string, t: number): Promise<void> {
   const view = await read($, filesView)
-  const home = await $.session.root()
+  const home = await homeOf($)
   if (!view.isLive || (view.root !== null && !view.isAway) || t < heldUntil) return
   if (inside(view.root ?? home, path)) {
     elsewhere = { top: '', count: 0 }
     return
   }
-  if (/^(?:\/private)?\/tmp\/|^\/(?:private\/)?var\/folders\/|\/\.claude\//.test(path) && !inside(home, path)) return
+  if (/^(?:\/private)?\/tmp\/|^\/(?:private\/)?var\/folders\/|\/AppData\/Local\/Temp\/|\/\.claude\//.test(path) && !inside(home, path)) return
   const top = inside(home, path) ? home : await repoOf($, dirname(path))
   // The repository this session sits inside is not another one.
   if (!top || (top !== home && inside(top, home))) return
@@ -605,8 +605,9 @@ export const register: Register = (on, options) => {
       const text = toolText(e.tool, args)
       if (loop) await update($, workers, list => list.map(w => (w.id === loop ? { ...w, action: text, seenAt: t } : w)))
       else await update($, live, l => ({ ...l, action: { id, text, at: t } }))
-      const path = e.tool === 'NotebookEdit' ? args.notebook_path : args.file_path
-      if (typeof path === 'string' && (e.tool === 'Read' || e.tool === 'Edit' || e.tool === 'Write' || e.tool === 'NotebookEdit')) {
+      const given = e.tool === 'NotebookEdit' ? args.notebook_path : args.file_path
+      const path = typeof given === 'string' ? slashed(given) : null
+      if (path !== null && (e.tool === 'Read' || e.tool === 'Edit' || e.tool === 'Write' || e.tool === 'NotebookEdit')) {
         void light($, [path], e.tool === 'Read' ? 'read' : 'write').catch(() => {})
         file = path
       }

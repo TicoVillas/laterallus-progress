@@ -1,12 +1,17 @@
 // What the Files card reads from the disk and from git. It writes nothing.
 import type { EngineInterface } from 'claude-code'
 import type { FileNode, Files, FilesView } from '../types'
-import { annotate, changedPaths, inside, join, openDirs, parseLines, parseStatus, sorted, standing } from './files'
+import { annotate, changedPaths, inside, join, openDirs, parseLines, parseStatus, slashed, sorted, standing, windowsPath } from './files'
 
 // A folder with more entries than this shows the first ones.
 const ENTRIES_MAX = 400
 // Past this many changed files, a command's own are not looked for one by one.
 const STATS_MAX = 300
+
+// The session's own folder.
+export async function homeOf($: EngineInterface): Promise<string> {
+  return slashed(await $.session.root())
+}
 
 function git($: EngineInterface, dir: string, ...args: string[]): Promise<string | null> {
   return $.process.run(['git', '--no-optional-locks', '-C', dir, ...args], { timeoutMs: 15_000 }).then(r => (r.exitCode === 0 ? r.stdout : null), () => null)
@@ -15,7 +20,7 @@ function git($: EngineInterface, dir: string, ...args: string[]): Promise<string
 // Reads the folders in sight and their git state; null when the root cannot be read.
 export async function readFiles($: EngineInterface, view: FilesView, touched: string[]): Promise<Files | null> {
   const kept = new Set(touched)
-  const home = await $.session.root()
+  const home = await homeOf($)
   const root = view.root ?? home
   const list = async (dir: string): Promise<FileNode[] | null> => sorted(dir, await $.fs.list(dir)).filter((n, i) => i < ENTRIES_MAX || kept.has(n.path))
   const open = openDirs(root, standing(root, view, touched))
@@ -63,13 +68,14 @@ export async function committedSince($: EngineInterface, root: string, since: nu
 }
 
 export async function repoOf($: EngineInterface, dir: string): Promise<string | null> {
-  return (await git($, dir, 'rev-parse', '--show-toplevel'))?.trim() || null
+  const top = (await git($, dir, 'rev-parse', '--show-toplevel'))?.trim()
+  return top ? slashed(top) : null
 }
 
 // The disk use of folders, in bytes. The home folder and above are too big to measure.
 export async function measureDirs($: EngineInterface, root: string, dirs: string[]): Promise<Record<string, number>> {
-  const home = await $.env.get('HOME').catch(() => undefined)
-  if (dirs.length === 0 || (home && inside(root, home))) return {}
+  const homes = await Promise.all([$.env.get('HOME').catch(() => undefined), $.env.get('USERPROFILE').catch(() => undefined)])
+  if (dirs.length === 0 || homes.some(home => home && inside(root, slashed(home)))) return {}
   const r = await $.process.run(['du', '-skx', '--', ...dirs], { timeoutMs: 20_000 }).catch(() => null)
   const sizes: Record<string, number> = {}
   for (const line of r?.stdout.split('\n') ?? []) {
@@ -79,8 +85,16 @@ export async function measureDirs($: EngineInterface, root: string, dirs: string
   return sizes
 }
 
-// Opens a file in its default app.
+// Opens a file in its default app. Windows would run a script instead of opening it, so
+// there Explorer only shows where the file is.
 export async function openFile($: EngineInterface, path: string): Promise<void> {
+  const onWindows = windowsPath(path)
+  if (onWindows) {
+    // Explorer's exit code says nothing: it is 1 even when all went well.
+    const shown = await $.process.run(['explorer.exe', '/select,', onWindows], { timeoutMs: 10_000 }).catch(() => null)
+    if (!shown) $.ui.toast('Could not show the file')
+    return
+  }
   const script = 'if command -v xdg-open >/dev/null; then exec setsid -f xdg-open "$1" </dev/null >/dev/null 2>&1; else exec open "$1"; fi'
   const r = await $.process.run(['sh', '-c', script, 'sh', path], { timeoutMs: 10_000 }).catch(() => null)
   if (!r || r.exitCode !== 0) $.ui.toast('Could not open the file')
