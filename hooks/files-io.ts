@@ -72,17 +72,40 @@ export async function repoOf($: EngineInterface, dir: string): Promise<string | 
   return top ? slashed(top) : null
 }
 
-// The disk use of folders, in bytes. The home folder and above are too big to measure.
-export async function measureDirs($: EngineInterface, root: string, dirs: string[]): Promise<Record<string, number>> {
-  const homes = await Promise.all([$.env.get('HOME').catch(() => undefined), $.env.get('USERPROFILE').catch(() => undefined)])
-  if (dirs.length === 0 || homes.some(home => home && inside(root, slashed(home)))) return {}
-  const r = await $.process.run(['du', '-skx', '--', ...dirs], { timeoutMs: 20_000 }).catch(() => null)
-  const sizes: Record<string, number> = {}
-  for (const line of r?.stdout.split('\n') ?? []) {
-    const m = /^(\d+)\t(.+)$/.exec(line)
-    if (m) sizes[m[2]!] = Number(m[1]) * 1_024
+// The person's own folder. On Windows a Git shell writes HOME its own way.
+export async function userHome($: EngineInterface): Promise<string | null> {
+  const home = (await $.env.get('USERPROFILE').catch(() => undefined)) || (await $.env.get('HOME').catch(() => undefined))
+  return home ? slashed(home) : null
+}
+
+// A folder that takes longer than this shows no size.
+const MEASURE_MS = 20_000
+// Folders listed at a time.
+const LISTS = 32
+
+// What the files under a folder add up to, in bytes; null when it cannot be told. The home
+// folder and above are too big to measure.
+export async function measureDir($: EngineInterface, root: string, dir: string): Promise<number | null> {
+  const home = await userHome($)
+  if (home && inside(root, home)) return null
+  // It holds while a folder is awaited too: one on a lost network drive may never answer.
+  const tooLong = $.clock.sleep(MEASURE_MS).then(() => null)
+  let bytes = 0
+  let left = [dir]
+  while (left.length > 0) {
+    const some = left.slice(0, LISTS)
+    left = left.slice(LISTS)
+    const lists = await Promise.race([tooLong, Promise.all(some.map(d => $.fs.list(d).catch(() => null)))])
+    if (!lists || (some[0] === dir && !lists[0])) return null
+    lists.forEach((list, i) => {
+      for (const e of list ?? []) {
+        // A link is neither, so none is followed.
+        if (e.kind === 'dir') left.push(join(some[i]!, e.name))
+        else bytes += e.size
+      }
+    })
   }
-  return sizes
+  return bytes
 }
 
 // Opens a file in its default app. Windows would run a script instead of opening it, so
