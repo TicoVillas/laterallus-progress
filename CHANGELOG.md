@@ -2,7 +2,7 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
-## Unreleased
+## 2.1.1
 
 - Windows: the Files card follows the files Claude touches, and a second press shows the file in Explorer. Reported by [fujcam](https://github.com/fujcam) in [#12](https://github.com/TicoVillas/laterallus-cockpit/issues/12).
 

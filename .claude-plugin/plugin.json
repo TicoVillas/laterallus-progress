@@ -1,6 +1,6 @@
 {
   "name": "laterallus-cockpit",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Live cockpit for your session: usage, tasks, files, tests, agents, Codex and background work in a side panel, with a summary band above the prompt.",
   "author": {
     "name": "Tiago Villas",

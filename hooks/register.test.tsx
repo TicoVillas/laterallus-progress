@@ -253,6 +253,7 @@ describe('test results', () => {
   })
 })
 
+const posix = (e: unknown) => (e as { path: string }).path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
 const USAGE = {
   startedAt: T0,
   context: { tokens: 310_000, window: 1_000_000, percent: 31 },
@@ -442,7 +443,7 @@ for (const surface of ['desktop', 'terminal'] as const) {
     const file = (name: string, kind: 'file' | 'dir' = 'file') => ({ name, kind, size: 2_048, mtimeMs: T0, isLink: false })
     const ran: string[][] = []
     on('session.root', () => ({ value: '/work/shop' }) as never)
-    on('fs.list', (_, e) => ({ value: (e as { path: string }).path === '/work/shop' ? [file('src', 'dir'), ...Array.from({ length: 19 }, (_, i) => file(`f${i + 1}.ts`))] : [file('inner.ts')] }) as never)
+    on('fs.list', (_, e) => ({ value: posix(e) === '/work/shop' ? [file('src', 'dir'), ...Array.from({ length: 19 }, (_, i) => file(`f${i + 1}.ts`))] : [file('inner.ts')] }) as never)
     on('tool.call', () => ({ result: {} }) as never)
     const time = await begin($, on, argv => {
       ran.push(argv)
@@ -591,7 +592,7 @@ test('the Files card follows Claude: an edit, a command, a commit, another repos
   let status = ''
   const kept: Record<string, unknown> = { files: { showHidden: false, column: 'size', isLive: true } }
   on('session.root', () => ({ value: '/work/shop' }) as never)
-  on('fs.list', (_, e) => ({ value: disk[(e as { path: string }).path] ?? [] }) as never)
+  on('fs.list', (_, e) => ({ value: disk[posix(e)] ?? [] }) as never)
   // Only f18 changed after the command began.
   on('fs.stat', (_, e) => ({ value: { kind: 'file', size: 1, mtimeMs: (e as { path: string }).path.endsWith('f18.ts') ? T0 + 3_600_000 : 0 } }) as never)
   on('tool.call', () => ({ result: {} }) as never)
@@ -798,8 +799,8 @@ for (const surface of ['desktop', 'terminal'] as const) {
 
 test('tests run in the background, or with an output cut short, are read from disk', async ($, on) => {
   const disk: Record<string, string> = { '/t/b1.output': outputs.pytest, '/t/long.txt': outputs.jest }
-  on('fs.stat', (_, e) => ({ value: { size: disk[(e as { path: string }).path]!.length } }) as never)
-  on('fs.read', (_, e) => ({ value: disk[(e as { path: string }).path] }) as never)
+  on('fs.stat', (_, e) => ({ value: { size: disk[posix(e)]!.length } }) as never)
+  on('fs.read', (_, e) => ({ value: disk[posix(e)] }) as never)
   let result: Record<string, unknown> = { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1', backgroundOutputPath: '/t/b1.output' }
   on('tool.call', () => ({ result }) as never)
   const time = await begin($, on)
