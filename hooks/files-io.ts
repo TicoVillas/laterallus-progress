@@ -88,15 +88,15 @@ const LISTS = 32
 export async function measureDir($: EngineInterface, root: string, dir: string): Promise<number | null> {
   const home = await userHome($)
   if (home && inside(root, home)) return null
-  const until = (await $.clock.now()) + MEASURE_MS
+  // It holds while a folder is awaited too: one on a lost network drive may never answer.
+  const tooLong = $.clock.sleep(MEASURE_MS).then(() => null)
   let bytes = 0
   let left = [dir]
   while (left.length > 0) {
-    if ((await $.clock.now()) > until) return null
     const some = left.slice(0, LISTS)
     left = left.slice(LISTS)
-    const lists = await Promise.all(some.map(d => $.fs.list(d).catch(() => null)))
-    if (some[0] === dir && !lists[0]) return null
+    const lists = await Promise.race([tooLong, Promise.all(some.map(d => $.fs.list(d).catch(() => null)))])
+    if (!lists || (some[0] === dir && !lists[0])) return null
     lists.forEach((list, i) => {
       for (const e of list ?? []) {
         // A link is neither, so none is followed.

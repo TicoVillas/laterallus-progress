@@ -738,6 +738,22 @@ test('the Files card follows Claude: an edit, a command, a commit, another repos
   await ui.unmount()
 })
 
+test('a folder that never answers gives way to the next ones', async ($, on) => {
+  const dir = (name: string) => ({ name, kind: 'dir', size: 0, mtimeMs: T0, isLink: false })
+  on('session.root', () => ({ value: '/work/shop' }) as never)
+  on('fs.list', (_, e) => {
+    if (posix(e).endsWith('/lost')) return new Promise(() => {}) as never
+    return { value: posix(e) === '/work/shop' ? [dir('lost'), dir('src')] : [{ ...dir('a.ts'), kind: 'file', size: 40_960 }] } as never
+  })
+  const time = await begin($, on)
+  await time.advance(1_000)
+  const ui = await $.ui.mount({ ...pane('dock'), surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^40 KB$/ })).toBeFalsy()
+  await time.advance(25_000)
+  expect(await ui.find({ type: 'Text', text: /^40 KB$/ })).toBeTruthy()
+  await ui.unmount()
+})
+
 test('on Windows the Files card follows an edit and another repository, and shows a file in Explorer', async ($, on) => {
   const node = (name: string, kind: 'file' | 'dir' = 'file') => ({ name, kind, size: 1, mtimeMs: T0, isLink: false })
   const disk: Record<string, ReturnType<typeof node>[]> = {
