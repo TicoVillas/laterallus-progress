@@ -3,14 +3,14 @@ import type { EngineInterface, Register, SessionCost, SessionContextUsage, Sessi
 
 import type { FilesView, Heat, Job, Outcome, Runner, Usage, Worker } from '../types'
 import { probeOpenOutputs, readCodexJobs, readNotices, readTail } from './probes'
-import { applyPlan, codexKind, parseNotice, toolText } from './core'
+import { applyPlan, codexKind, isShell, parseNotice, toolText } from './core'
 import type { Notice } from './core'
 import { COLORS, pickName } from './agents'
 import { demoView, DEMO_MS } from './demo'
 import { band, draw } from './draw'
 import type { View } from './draw'
 import { claim, dirname, FIRST_VIEW, HEAT_MS, inside, isCommit, reveal, ROWS, ROWS_MAX, settle, slashed } from './files'
-import { committedSince, homeOf, measureDirs, openFile, readFiles, repoOf, writtenSince } from './files-io'
+import { committedSince, homeOf, measureDir, openFile, readFiles, repoOf, writtenSince } from './files-io'
 import type { FilesAct } from './files-view'
 import { OUTPUT_MAX, parseTests, testCommand } from './test-results'
 
@@ -141,7 +141,7 @@ async function followJobs($: EngineInterface, t: number): Promise<void> {
   const open = shells.length > 0 ? await probeOpenOutputs($, shells.map(j => j.output!)) : null
   const isOver = (j: Job) => (j.deadline !== null && t > j.deadline + 5_000) || (open !== null && shells.includes(j) && !open.has(j.output!))
   const over = running.filter(isOver)
-  // Those with nothing to probe end only by their record.
+  // Those with nothing to probe end only by their record, and when it says.
   const blind = running.filter(j => !over.includes(j) && (j.output === null || (open === null && shells.includes(j))))
   const late = list.filter(j => j.endedAt !== null && j.status === 'unknown' && t - j.endedAt < RECORD_MS)
   const asked = [...over, ...blind, ...late]
@@ -150,7 +150,7 @@ async function followJobs($: EngineInterface, t: number): Promise<void> {
   const notices = (await Promise.all(owners.map(o => readNotices($, o, asked.filter(j => (j.owner ?? null) === o).map(j => j.id)).catch(() => [])))).flat()
   for (const j of asked) {
     const n = notices.find(x => x.id === j.id)
-    if (n && (blind.includes(j) || (j.endedAt ?? t) - n.at < LEFT_MS)) await endJob($, n, t)
+    if (n && (blind.includes(j) || (j.endedAt ?? t) - n.at < LEFT_MS)) await endJob($, n, blind.includes(j) ? Math.max(j.startedAt, n.at) : t)
     else if (over.includes(j)) await endJob($, { id: j.id, ...UNKNOWN }, t)
   }
 }
@@ -208,8 +208,8 @@ async function measureFiles($: EngineInterface): Promise<void> {
     // One at a time, so that a huge folder holds back only itself; -1 marks one that could
     // not be measured, so it is not tried again until the person refreshes.
     for (const dir of missing.slice(0, 60)) {
-      const size = await measureDirs($, f.root, [dir])
-      await update($, dirSizes, all => ({ ...all, [dir]: size[dir] ?? -1 }))
+      const size = await measureDir($, f.root, dir).catch(() => null)
+      await update($, dirSizes, all => ({ ...all, [dir]: size ?? -1 }))
     }
   } finally {
     isMeasuring = false
@@ -611,7 +611,7 @@ export const register: Register = (on, options) => {
         void light($, [path], e.tool === 'Read' ? 'read' : 'write').catch(() => {})
         file = path
       }
-      const kind = e.tool === 'Bash' ? codexKind(e.command) : null
+      const kind = isShell(e.tool) ? codexKind(String(args.command ?? '')) : null
       if (kind) {
         isCodex = true
         const w: Worker = { id: codexId, kind: 'codex', ...identity(await read($, workers)), title: `Codex ${kind}`, model: null, tokens: 0, action: null, seenAt: t, startedAt: t, endedAt: null, status: 'running', step: null, plan: null, jobId: null, taskId: null }
@@ -640,8 +640,8 @@ export const register: Register = (on, options) => {
         // An agent's writes do not take the tree away: several may work in several places.
         if (e.tool !== 'Read' && !loop) void followRepo($, file, t).catch(() => {})
       }
-      if (e.tool === 'Bash' && from) void followCommand($, String(args.command ?? ''), from).catch(() => {})
-      if (e.tool === 'Bash' || e.tool === 'Edit' || e.tool === 'Write' || e.tool === 'NotebookEdit') void refreshFiles($).catch(() => {})
+      if (isShell(e.tool) && from) void followCommand($, String(args.command ?? ''), from).catch(() => {})
+      if (isShell(e.tool) || e.tool === 'Edit' || e.tool === 'Write' || e.tool === 'NotebookEdit') void refreshFiles($).catch(() => {})
 
       const isEdit = isOk && (e.tool === 'Edit' || e.tool === 'Write' || e.tool === 'NotebookEdit')
       await update($, turn, x => (x && x.endedAt === null ? { ...x, tools: x.tools + 1, edits: x.edits + (isEdit ? 1 : 0), errors: x.errors + (isOk ? 0 : 1) } : x))
@@ -670,7 +670,7 @@ export const register: Register = (on, options) => {
         await update($, jobs, list => capped([...list.filter(j => j.id !== task), job]))
       }
       // One that fails its tests ends in an error, with its output all the same.
-      if (/^(Bash|PowerShell)$/.test(e.tool) && !task && res.deny === undefined) {
+      if (isShell(e.tool) && !task && res.deny === undefined) {
         const runner = testCommand(String(args.command ?? ''))
         const raw = (res.result && typeof res.result === 'object' ? res.result : {}) as Record<string, unknown>
         if (runner !== undefined) await noteTests($, id, runner, await outputOf($, res as { text?: string }, raw), t)

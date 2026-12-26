@@ -253,7 +253,32 @@ describe('test results', () => {
   })
 })
 
-const posix = (e: unknown) => (e as { path: string }).path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
+// The path without its drive; on Linux the engine takes `C:\` for a name in its own folder.
+const posix = (e: unknown) => (e as { path: string }).path.replace(/\\/g, '/').replace(/^.*(?<![A-Za-z])[A-Za-z]:(?=\/)|^[A-Za-z]:(?=\/)/, '')
+// A disk of text files that may grow, at their paths without the drive.
+function fakeDisk(on: On, files: Record<string, string>): string[] {
+  const asked: string[] = []
+  const at = (e: unknown) => {
+    asked.push(posix(e))
+    return posix(e)
+  }
+  on('fs.stat', (_, e) => {
+    const text = files[at(e)]
+    if (text === undefined) throw new Error('ENOENT')
+    return { value: { kind: 'file', size: text.length, mtimeMs: T0, isLink: false } } as never
+  })
+  on('fs.read', (_, e) => {
+    const { offset = 0, length } = e as { offset?: number; length?: number }
+    return { value: files[at(e)]!.slice(offset, length === undefined ? undefined : offset + length) } as never
+  })
+  on('fs.list', (_, e) => {
+    const dir = `${at(e)}/`
+    const under = Object.keys(files).filter(p => p.startsWith(dir)).map(p => p.slice(dir.length))
+    const names = [...new Set(under.map(p => p.split('/')[0]!))]
+    return { value: names.map(name => ({ name, kind: under.includes(name) ? 'file' : 'dir', size: files[dir + name]?.length ?? 0, mtimeMs: T0, isLink: false })) } as never
+  })
+  return asked
+}
 const USAGE = {
   startedAt: T0,
   context: { tokens: 310_000, window: 1_000_000, percent: 31 },
@@ -337,8 +362,8 @@ test('a command that ended unannounced is found by the probe, and its result cor
 for (const surface of ['desktop', 'terminal'] as const) {
   test(`an agent's command shows under its name and ends with the result its transcript recorded: ${surface}`, async ($, on) => {
     const open = new Set(['b1', 'b2', 'b3'])
-    const record = new Map<string, string>()
-    const asked: string[] = []
+    const files = { '/p/s1.jsonl': '', '/p/s1/subagents/deep/agent-ag1.jsonl': 'x\n' }
+    const asked = fakeDisk(on, files)
     let last = 0
     on('session.info', () => ({ value: { transcriptPath: '/p/s1.jsonl' } }) as never)
     on('agent.spawn', () => ({ model: 'claude-sonnet-5-6', agentId: 'ag1' }))
@@ -348,12 +373,11 @@ for (const surface of ['desktop', 'terminal'] as const) {
     })
     const time = await begin($, on, argv => {
       if (argv[2]?.includes('/proc/self/fd')) return [...open].map(id => `/t/${id}.output\n`).join('')
-      if (!argv[2]?.includes('<task-id>')) return ''
-      asked.push(argv[5]!)
-      return argv.slice(6).map(id => record.get(id) ?? '').join('\n')
+      return ''
     })
-    const write = (id: string, status: string, code: number, at: number) =>
-      record.set(id, JSON.stringify({ type: 'attachment', timestamp: new Date(at).toISOString(), attachment: { prompt: `<task-notification><task-id>${id}</task-id><status>${status}</status><summary>"x" ${status} (exit code ${code})</summary></task-notification>` } }))
+    const write = (id: string, status: string, code: number, at: number) => {
+      files['/p/s1/subagents/deep/agent-ag1.jsonl'] += JSON.stringify({ type: 'attachment', timestamp: new Date(at).toISOString(), attachment: { prompt: `<task-notification><task-id>${id}</task-id><status>${status}</status><summary>"x" ${status} (exit code ${code})</summary></task-notification>` } }) + '\n'
+    }
     await $.agent.spawn({ tool_use_id: 'x', prompt: 'p', description: 'Study', subagentType: 'Explore', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-6' } as never)
     for (const name of ['Good run', 'Bad run', 'Left behind']) await $.tool.call({ tool: 'Bash', command: 'x', description: name, run_in_background: true, agentId: 'ag1' } as never)
     const ui = await $.ui.mount({ ...pane('dock'), surface })
@@ -371,7 +395,8 @@ for (const surface of ['desktop', 'terminal'] as const) {
     write('b1', 'completed', 0, T0 + 12_000)
     write('b2', 'failed', 2, T0 + 12_000)
     await time.advance(6_000)
-    expect(asked.every(o => o === 'ag1')).toBe(true)
+    // An agent's commands are looked for in its own transcript alone.
+    expect(asked).not.toContain('/p/s1.jsonl')
     expect(await shows(/^1 running · 1 done$/)).toBe(true)
     // The failure stays in sight; the rest is a press away.
     expect(await shows(/Bad run · exit 2/)).toBe(true)
@@ -385,6 +410,62 @@ for (const surface of ['desktop', 'terminal'] as const) {
     open.delete('b3')
     await time.advance(6_000)
     expect(await shows(/1 without a result/)).toBe(true)
+    await ui.unmount()
+  })
+}
+
+test('on Windows a command ends by its record, at its time, whatever a Git shell answers', async ($, on) => {
+  const files = { '/p/s1.jsonl': 'x\n' }
+  fakeDisk(on, files)
+  on('session.info', () => ({ value: { transcriptPath: 'C:\\p\\s1.jsonl' } }) as never)
+  on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1', backgroundOutputPath: 'C:\\t\\b1.output' } }) as never)
+  // Its /proc lists only its own processes, so no output looks open.
+  const time = await begin($, on)
+  await $.tool.call({ tool: 'PowerShell', command: 'Start-Sleep 20', description: 'Wait', run_in_background: true } as never)
+  const ui = await $.ui.mount({ ...pane('dock'), surface: 'desktop' })
+  const shows = async (text: RegExp) => Boolean(await ui.find({ type: 'Text', text }))
+  await time.advance(18_000)
+  expect(await shows(/^1 running$/)).toBe(true)
+  const line = JSON.stringify({ type: 'queue-operation', timestamp: new Date(T0 + 20_000).toISOString(), content: '<task-notification><task-id>b1</task-id><status>failed</status><summary>"x" failed (exit code 3)</summary></task-notification>' })
+  // A line still being written waits for its end.
+  files['/p/s1.jsonl'] += line.slice(0, 90)
+  await time.advance(10_000)
+  expect(await shows(/^1 running$/)).toBe(true)
+  files['/p/s1.jsonl'] += `${line.slice(90)}\n`
+  await time.advance(10_000)
+  expect(await shows(/Wait · exit 3/)).toBe(true)
+  expect(await shows(/^0:20$/)).toBe(true)
+  await ui.unmount()
+})
+
+for (const home of ['/home/x', 'C:\\Users\\x']) {
+  test(`a Codex run is read from its records, with no shell: ${home}`, async ($, on) => {
+    const base = home.replace(/^C:/, '').replace(/\\/g, '/')
+    const job = { id: 'j1', kindLabel: 'review', status: 'running', phase: 'reviewing', createdAt: new Date(T0).toISOString(), threadId: '01a2-b3' }
+    const jobPath = `${base}/.claude/plugins/data/codex-openai-codex/state/shop-1/jobs/j1.json`
+    const files: Record<string, string> = {
+      [jobPath]: JSON.stringify(job),
+      [`${base}/.codex/sessions/2026/12/22/rollout-1-01a2-b3.jsonl`]:
+        '{"payload":{"model":"gpt-6.1-sol"}}\n{"total_token_usage":{"input_tokens":50000,"cached_input_tokens":20000,"output_tokens":8000}}\n',
+    }
+    fakeDisk(on, files)
+    const ran: string[][] = []
+    on('env.get', (_, e) => ({ value: (e as { name: string }).name === (home.startsWith('C') ? 'USERPROFILE' : 'HOME') ? home : undefined }) as never)
+    on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1' } }) as never)
+    const time = await begin($, on, argv => {
+      ran.push(argv)
+      return ''
+    })
+    await $.tool.call({ tool: home.startsWith('C') ? 'PowerShell' : 'Bash', command: `node "${home}/codex-companion.mjs" review`, description: 'Review', run_in_background: true } as never)
+    await time.advance(4_000)
+    const ui = await $.ui.mount({ ...pane('dock'), surface: 'desktop' })
+    const shows = async (text: RegExp) => Boolean(await ui.find({ type: 'Text', text }))
+    expect(await shows(/Reviewing/)).toBe(true)
+    expect(await shows(/gpt-6\.1-sol · 38k/)).toBe(true)
+    files[jobPath] = JSON.stringify({ ...job, status: 'completed', completedAt: new Date(T0 + 5_000).toISOString() })
+    await time.advance(4_000)
+    expect(await shows(/^1 working$/)).toBe(false)
+    expect(ran.some(a => a[0] === 'sh')).toBe(false)
     await ui.unmount()
   })
 }
@@ -443,11 +524,11 @@ for (const surface of ['desktop', 'terminal'] as const) {
     const file = (name: string, kind: 'file' | 'dir' = 'file') => ({ name, kind, size: 2_048, mtimeMs: T0, isLink: false })
     const ran: string[][] = []
     on('session.root', () => ({ value: '/work/shop' }) as never)
-    on('fs.list', (_, e) => ({ value: posix(e) === '/work/shop' ? [file('src', 'dir'), ...Array.from({ length: 19 }, (_, i) => file(`f${i + 1}.ts`))] : [file('inner.ts')] }) as never)
+    on('fs.list', (_, e) => ({ value: posix(e) === '/work/shop' ? [file('src', 'dir'), ...Array.from({ length: 19 }, (_, i) => file(`f${i + 1}.ts`))] : [{ ...file('inner.ts'), size: 40_960 }] }) as never)
     on('tool.call', () => ({ result: {} }) as never)
     const time = await begin($, on, argv => {
       ran.push(argv)
-      return argv[0] === 'du' ? `40\t${argv.at(-1)}\n` : argv.includes('status') ? '## main\0 M f2.ts\0' : ''
+      return argv.includes('status') ? '## main\0 M f2.ts\0' : ''
     })
     await time.advance(1_000)
     const ui = await $.ui.mount({ ...pane('dock'), surface })

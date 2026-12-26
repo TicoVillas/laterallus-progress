@@ -26,3 +26,18 @@ jobs:
       - run: npm install -g @anthropic-ai/claude-code@${{ matrix.claude }}
       - run: claude plugin validate --strict .
       - run: claude plugin test .
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      DISABLE_AUTOUPDATER: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install -g @anthropic-ai/claude-code@latest
+      - run: claude plugin validate --strict .
+      - run: claude plugin test .

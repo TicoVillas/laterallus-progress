@@ -34,6 +34,9 @@ export function modelText(id: string): string {
 const line = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, 160)
 const base = (p: unknown) => (typeof p === 'string' ? (p.split(/[\\/]/).pop() ?? '') : '')
 
+// The tools that run a command; Windows may have either.
+export const isShell = (tool: string) => tool === 'Bash' || tool === 'PowerShell'
+
 // What a tool is doing. A Bash command is never shown whole, as it may carry a
 // credential: its description stands for it, or the program's name alone.
 export function toolText(tool: string, args: Record<string, unknown>): string {

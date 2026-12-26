@@ -2,6 +2,12 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## 2.1.2
+
+- The same panel on Windows, with or without Git's Unix tools: folder sizes, Codex runs, and how and when each background command ended.
+- Windows: commands run by the PowerShell tool update the Files card, and Codex runs started there show in Agents.
+- A folder's size is now what its files add up to, not the disk space they take.
+
 ## 2.1.1
 
 - Windows: the Files card follows the files Claude touches, and a second press shows the file in Explorer. Reported by [fujcam](https://github.com/fujcam) in [#12](https://github.com/TicoVillas/laterallus-cockpit/issues/12).
